@@ -1,200 +1,54 @@
-name: Build Windows EXE & Publish Release
+name: Download & Re-upload APK + EXE to Release
 
 on:
-  push:
-    branches: [ main ]
   workflow_dispatch:
     inputs:
-      app_name:
-        description: "App Name (default: AVELIA ENGINE)"
-        required: false
-        default: "AVELIA ENGINE"
       release_tag:
-        description: "Release Tag (default: avelia-engine-exe)"
-        required: false
-        default: "avelia-engine-exe"
+        description: "Release Tag"
+        required: true
+        default: "avelia-engine-latest"
+      release_name:
+        description: "GitHub Release Name"
+        required: true
+        default: "AVELIA ENGINE"
 
 permissions:
   contents: write
 
-env:
-  APP_NAME: ${{ github.event.inputs.app_name || 'AVELIA ENGINE' }}
-  RELEASE_TAG: ${{ github.event.inputs.release_tag || 'avelia-engine-exe' }}
-  CSC_IDENTITY_AUTO_DISCOVERY: false
-
 jobs:
-  build-exe:
-    runs-on: windows-latest
+  publish-release:
+    runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-
-      - name: Setup Python (for Icon Conversion)
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Prepare Electron App, Icon & Copy All Files
-        shell: bash
+      - name: Download APK & EXE
         run: |
           set -e
-          mkdir -p electron-app/www
+          mkdir -p release-files
 
-          # Convert icon.png or icon.jpg into real multi-size Windows icon.ico
-          if [ -f "icon.ico" ]; then
-            cp icon.ico electron-app/icon.ico
-          elif [ -f "icon.png" ] || [ -f "icon.jpg" ]; then
-            python -m pip install --quiet pillow
-            python - <<'PYEOF'
-          import os
-          from PIL import Image
-          src = "icon.png" if os.path.exists("icon.png") else "icon.jpg"
-          img = Image.open(src).convert("RGBA")
-          w, h = img.size
-          s = min(w, h)
-          img = img.crop(((w - s) // 2, (h - s) // 2, (w + s) // 2, (h + s) // 2))
-          img.resize((256, 256), Image.LANCZOS).save(
-              "electron-app/icon.ico",
-              format="ICO",
-              sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
-          )
-          print("Converted", src, "-> electron-app/icon.ico")
-          PYEOF
-          fi
+          echo "Downloading AVELIA-ENGINE.apk..."
+          curl -fSL \
+            "https://github.com/M-TAQI-COM/AVELIA-ENGINE/releases/download/avelia-engine-v1/AVELIA-ENGINE.apk" \
+            -o "release-files/AVELIA-ENGINE.apk"
 
-          node - <<'EOF'
-          const fs = require('fs');
-          const path = require('path');
+          echo "Downloading AVELIA-ENGINE.exe..."
+          curl -fSL \
+            "https://github.com/M-TAQI-COM/AVELIA-ENGINE/releases/download/avelia-engine-exe/AVELIA-ENGINE.exe" \
+            -o "release-files/AVELIA-ENGINE.exe"
 
-          const exclude = new Set(['.git', '.github', 'electron-app', 'node_modules', 'dist']);
+          ls -lh release-files/
 
-          function copyRecursive(src, dest) {
-            fs.mkdirSync(dest, { recursive: true });
-            for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
-              if (src === '.' && exclude.has(entry.name)) continue;
-              const srcPath = path.join(src, entry.name);
-              const destPath = path.join(dest, entry.name);
-              if (entry.isDirectory()) {
-                copyRecursive(srcPath, destPath);
-              } else {
-                fs.copyFileSync(srcPath, destPath);
-              }
-            }
-          }
-
-          copyRecursive('.', path.join('electron-app', 'www'));
-
-          const hasIcon = fs.existsSync(path.join('electron-app', 'icon.ico'));
-          const appName = process.env.APP_NAME || 'AVELIA ENGINE';
-
-          const pkg = {
-            name: 'avelia-engine',
-            version: '1.0.0',
-            description: 'AVELIA ENGINE Desktop App',
-            author: 'Muhammad Taqi',
-            license: 'MIT',
-            main: 'main.js',
-            scripts: {
-              build: 'electron-builder --win portable'
-            },
-            build: {
-              appId: 'com.avelia.engine',
-              productName: appName,
-              directories: {
-                output: 'dist'
-              },
-              files: [
-                'main.js',
-                'www/**/*',
-                ...(hasIcon ? ['icon.ico'] : [])
-              ],
-              win: {
-                target: ['portable'],
-                artifactName: 'AVELIA-ENGINE.exe',
-                ...(hasIcon ? { icon: 'icon.ico' } : {})
-              }
-            }
-          };
-
-          fs.writeFileSync(
-            path.join('electron-app', 'package.json'),
-            JSON.stringify(pkg, null, 2)
-          );
-
-          const mainJs = `
-          const { app, BrowserWindow, session, shell } = require('electron');
-          const path = require('path');
-
-          function createWindow() {
-            const win = new BrowserWindow({
-              width: 1280,
-              height: 800,
-              minWidth: 480,
-              minHeight: 600,
-              title: ${JSON.stringify(appName)},
-              autoHideMenuBar: true,
-              backgroundColor: '#04050a',
-              ${hasIcon ? "icon: path.join(__dirname, 'icon.ico')," : ''}
-              webPreferences: {
-                nodeIntegration: false,
-                contextIsolation: true
-              }
-            });
-
-            session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
-              const allowed = ['media', 'audioCapture', 'videoCapture', 'notifications', 'fullscreen'];
-              callback(allowed.includes(permission));
-            });
-
-            win.webContents.setWindowOpenHandler(({ url }) => {
-              if (url.startsWith('http://') || url.startsWith('https://')) {
-                shell.openExternal(url);
-                return { action: 'deny' };
-              }
-              return { action: 'allow' };
-            });
-
-            win.loadFile(path.join(__dirname, 'www', 'index.html'));
-          }
-
-          app.whenReady().then(() => {
-            createWindow();
-            app.on('activate', () => {
-              if (BrowserWindow.getAllWindows().length === 0) createWindow();
-            });
-          });
-
-          app.on('window-all-closed', () => {
-            if (process.platform !== 'darwin') app.quit();
-          });
-          `;
-
-          fs.writeFileSync(path.join('electron-app', 'main.js'), mainJs.trim() + '\n');
-          console.log('Electron project ready! icon.ico:', hasIcon);
-          EOF
-
-      - name: Install Electron & Build Portable EXE
-        shell: bash
-        working-directory: electron-app
-        run: |
-          set -e
-          npm install --save-dev --no-audit --no-fund electron@31 electron-builder@24
-          npm run build
-          ls -lh dist/
-
-      - name: Upload EXE to GitHub Release
+      - name: Upload Both Files to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ env.RELEASE_TAG }}
-          name: ${{ env.APP_NAME }}
-          body: "Official Windows Portable `.exe` release for **${{ env.APP_NAME }}**."
-          files: electron-app/dist/AVELIA-ENGINE.exe
+          tag_name: ${{ github.event.inputs.release_tag || 'avelia-engine-latest' }}
+          name: ${{ github.event.inputs.release_name || 'AVELIA ENGINE' }}
+          body: |
+            Official release files for **AVELIA ENGINE**:
+            - `AVELIA-ENGINE.apk` (Android)
+            - `AVELIA-ENGINE.exe` (Windows)
+          files: |
+            release-files/AVELIA-ENGINE.apk
+            release-files/AVELIA-ENGINE.exe
           draft: false
           prerelease: false
         env:
